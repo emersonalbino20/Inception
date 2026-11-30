@@ -6,15 +6,25 @@ WP_PATH="/var/www/html"
 
 
 if [ -f /run/secrets/db_password ]; then
-    export WORDPRESS_DB_PASSWORD=$(cat /run/secrets/db_password)
+    export WORDPRESS_DB_PASSWORD=$(tr -d '\r\n' < /run/secrets/db_password)
 fi
 
 if [ -f /run/secrets/credentials ]; then
-    WP_ADMIN_PASSWORD=$(grep '^WP_ADMIN_PASSWORD=' /run/secrets/credentials | cut -d '=' -f2-)
-    WP_USER_PASSWORD=$(grep '^WP_USER_PASSWORD=' /run/secrets/credentials | cut -d '=' -f2-)
+    WP_ADMIN_PASSWORD=$(grep '^WP_ADMIN_PASSWORD=' /run/secrets/credentials | cut -d '=' -f2- | tr -d '\r\n')
+    WP_USER_PASSWORD=$(grep '^WP_USER_PASSWORD=' /run/secrets/credentials | cut -d '=' -f2- | tr -d '\r\n')
 fi
 
 if [ ! -f "$WP_PATH/wp-config.php" ]; then
+    
+    wget -q https://wordpress.org/latest.tar.gz -O /tmp/wordpress.tar.gz
+    tar -xzf /tmp/wordpress.tar.gz -C /tmp
+    rm /tmp/wordpress.tar.gz
+
+    cp -rn /tmp/wordpress/* "$WP_PATH" || true
+    rm -rf /tmp/wordpress
+
+    WP_SALTS=$(wget -qO- https://api.wordpress.org/secret-key/1.1/salt/)
+
 	cat > "$WP_PATH/wp-config.php" << EOF
 <?php
 define('DB_NAME', '${WORDPRESS_DB_NAME}');
@@ -40,6 +50,10 @@ EOF
 	chown -R www-data:www-data "$WP_PATH"
 fi
 
+until php -r "new mysqli('${WORDPRESS_DB_HOST:-mariadb}', '${WORDPRESS_DB_USER}', '${WORDPRESS_DB_PASSWORD}', '${WORDPRESS_DB_NAME}', 3306);" >/dev/null 2>&1; do
+    sleep 2
+done
+
 if ! runuser -u www-data -- wp core is-installed --path="$WP_PATH"; then
 
     runuser -u www-data -- wp core install \
@@ -59,5 +73,4 @@ if ! runuser -u www-data -- wp core is-installed --path="$WP_PATH"; then
         --path="$WP_PATH"
 fi
 
-
-exec "$@"
+exec php-fpm8.2 -F
